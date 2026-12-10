@@ -8,7 +8,11 @@ import {
   useState
 } from 'react';
 import { OwnUser, UserResponseDTO } from '../models/user';
-import api, { authHeader, refreshAccessToken } from '../utils/api';
+import api, {
+  authHeader,
+  refreshAccessToken,
+  setSessionExpiredHandler
+} from '../utils/api';
 import { verify } from '../utils/jwt';
 import { Alert, AppState, Linking, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -843,7 +847,14 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
 
   const logout = async (): Promise<void> => {
     try {
-      await api.post('auth/logout', {});
+      // Send the refresh token so the server closes only this device's
+      // session; other devices of the same user stay signed in.
+      await api.post(
+        'auth/logout',
+        { refreshToken: await AsyncStorage.getItem('refreshToken') },
+        undefined,
+        true
+      );
     } catch {
       // Server-side logout is best-effort; the local session is the source
       // of truth for the device.
@@ -1294,6 +1305,19 @@ export const AuthProvider: FC<AuthProviderProps> = (props) => {
   useEffect(() => {
     getInfos();
   }, []);
+
+  useEffect(
+    () =>
+      // The session was revoked or expired and could not be refreshed (e.g. the
+      // user signed out on another device): clear it locally and go to login
+      // instead of leaving the user on a page where every request fails.
+      setSessionExpiredHandler(() => {
+        setSession(null, null);
+        Sentry.setUser(null);
+        dispatch({ type: 'LOGOUT' });
+      }),
+    []
+  );
 
   return (
     <AuthContext.Provider

@@ -110,10 +110,10 @@ import { SavedView } from '../../../models/owns/savedView';
 import { assetStatuses } from '../../../models/owns/asset';
 import {
   ExportEntityType,
-  NON_EXPORTABLE_COLUMNS,
+  isExportableColumn,
   useExport
 } from '../../../hooks/useExport';
-import { getCustomFields } from '../../../slices/customField';
+import useCustomFieldColumns from '../components/CustomDatagrid2/useCustomFieldColumns';
 import { CustomFieldEntityType } from '../../../models/owns/customField';
 import { randomInt } from '../../../utils/generators';
 
@@ -330,7 +330,9 @@ function WorkOrders() {
   const [anchorEl, setAnchorEl] = React.useState<null | HTMLElement>(null);
   const openMenu = Boolean(anchorEl);
   const navigate = useNavigate();
-  const { customFields } = useSelector((state) => state.customFields);
+  const { customFields, customFieldColumns } = useCustomFieldColumns<WorkOrder>(
+    CustomFieldEntityType.WORK_ORDER
+  );
   const handleOpenMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
     setAnchorEl(event.currentTarget);
   };
@@ -382,13 +384,17 @@ function WorkOrders() {
     } else {
       setOpenDrawerFromUrl(false);
       setOpenDrawerForSingleWO(true);
-      dispatch(getSingleWorkOrder(id));
+      dispatch(getSingleWorkOrder(id)).catch(onSingleWorkOrderError);
     }
   };
   const handleCloseDetails = () => {
     window.history.replaceState(null, 'WorkOrder', `/app/work-orders`);
     setOpenDrawer(false);
     setOpenDrawerForSingleWO(false);
+  };
+  const onSingleWorkOrderError = () => {
+    showSnackBar(t('wo_not_found_or_no_access'), 'error');
+    handleCloseDetails();
   };
   const handleCloseFilterDrawer = () => setOpenFilterDrawer(false);
   useEffect(() => {
@@ -434,14 +440,16 @@ function WorkOrders() {
     return ordered.filter(
       (id) =>
         id &&
-        !NON_EXPORTABLE_COLUMNS.has(id) &&
+        isExportableColumn(id) &&
         columnVisibility[id] !== false
     );
   };
   useEffect(() => {
     if (workOrderId && isNumeric(workOrderId)) {
       setOpenDrawerForSingleWO(true);
-      dispatch(getSingleWorkOrder(Number(workOrderId)));
+      dispatch(getSingleWorkOrder(Number(workOrderId))).catch(
+        onSingleWorkOrderError
+      );
     }
   }, [workOrderId]);
 
@@ -557,12 +565,6 @@ function WorkOrders() {
   useEffect(() => {
     dispatch(getWorkOrders(criteria));
   }, [criteria]);
-
-  useEffect(() => {
-    if ((openAddModal || openUpdateModal) && !customFields.length) {
-      dispatch(getCustomFields());
-    }
-  }, [openAddModal, openUpdateModal]);
 
   const columnHelper = createColumnHelper<WorkOrder>();
 
@@ -1310,7 +1312,7 @@ function WorkOrders() {
           <Box sx={{ width: '95%' }}>
             {currentTab === 'list' ? (
               <CustomDatagrid2
-                columns={columns}
+                columns={[...columns, ...customFieldColumns]}
                 data={workOrders.content}
                 loading={loadingGet}
                 pagination={pagination}

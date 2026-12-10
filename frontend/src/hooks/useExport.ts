@@ -36,6 +36,15 @@ export const NON_EXPORTABLE_COLUMNS = new Set([
   'image'
 ]);
 
+/**
+ * Whether a table column id can be sent as an export column key. Besides the presentation-only
+ * columns above, this leaves out the custom-field columns upstream added in 2026-12
+ * (`customField_<id>`, from `useCustomFieldColumns`): the backend registry has no key for them,
+ * and one stray id in the selection fails the whole export with "Unknown export column".
+ */
+export const isExportableColumn = (id: string): boolean =>
+  !NON_EXPORTABLE_COLUMNS.has(id) && !id.startsWith('customField_');
+
 export type ExportEntityType =
   | 'work-orders'
   | 'assets'

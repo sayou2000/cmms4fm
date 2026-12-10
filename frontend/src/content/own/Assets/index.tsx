@@ -54,7 +54,7 @@ import PermissionErrorMessage from '../components/PermissionErrorMessage';
 import { isNumeric } from '../../../utils/validators';
 import { getSingleLocation } from '../../../slices/location';
 import {
-  NON_EXPORTABLE_COLUMNS,
+  isExportableColumn,
   useExport
 } from '../../../hooks/useExport';
 import MoreVertTwoToneIcon from '@mui/icons-material/MoreVertTwoTone';
@@ -85,7 +85,7 @@ import SavedViews from '../components/SavedViews';
 import { SavedView } from '../../../models/owns/savedView';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import { getCustomFields } from '../../../slices/customField';
+import useCustomFieldColumns from '../components/CustomDatagrid2/useCustomFieldColumns';
 import { CustomFieldEntityType } from '../../../models/owns/customField';
 import {
   customFieldAppliesToCategory,
@@ -128,7 +128,9 @@ function Assets() {
   const { locations, locationsHierarchy } = useSelector(
     (state) => state.locations
   );
-  const { customFields } = useSelector((state) => state.customFields);
+  const { customFields, customFieldColumns } = useCustomFieldColumns<
+    AssetDTO | AssetRow
+  >(CustomFieldEntityType.ASSET);
   const locationParamObject =
     locations.content.find(
       (location) => location.id === Number(locationParam)
@@ -276,12 +278,10 @@ function Assets() {
     }
   }, [locationParamObject]);
 
+  // A fresh form starts without a category, so only fields that apply to every asset are
+  // shown until one is picked. (The custom fields themselves are loaded by
+  // useCustomFieldColumns.)
   useEffect(() => {
-    if (openAddModal && !customFields.length) {
-      dispatch(getCustomFields());
-    }
-    // A fresh form starts without a category, so only fields that apply to every asset
-    // are shown until one is picked.
     if (openAddModal) {
       setSelectedCategoryId(null);
     }
@@ -1110,7 +1110,7 @@ function Assets() {
     return ordered.filter(
       (id) =>
         id &&
-        !NON_EXPORTABLE_COLUMNS.has(id) &&
+        isExportableColumn(id) &&
         tableState.columnVisibility[id] !== false
     );
   };
@@ -1235,7 +1235,10 @@ function Assets() {
           >
             <Box sx={{ width: '95%' }}>
               <CustomDatagrid2
-                columns={view === 'hierarchy' ? columns : columns.slice(1)}
+                columns={[
+                  ...(view === 'hierarchy' ? columns : columns.slice(1)),
+                  ...customFieldColumns
+                ]}
                 data={tableData}
                 loading={view === 'hierarchy' ? loadingHierarchy : loadingGet}
                 pagination={

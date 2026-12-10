@@ -48,7 +48,7 @@ import {
   formatSelectMultiple,
   formatCustomFields
 } from '../../../utils/formatters';
-import { getCustomFields } from '../../../slices/customField';
+import useCustomFieldColumns from '../components/CustomDatagrid2/useCustomFieldColumns';
 import { CustomFieldEntityType } from '../../../models/owns/customField';
 import { getCustomFieldsIFields, getCustomFieldsRequiredShape } from '../type';
 import { CustomSnackBarContext } from 'src/contexts/CustomSnackBarContext';
@@ -132,7 +132,9 @@ function Meters() {
   const { meters, loadingGet, singleMeter } = useSelector(
     (state) => state.meters
   );
-  const { customFields } = useSelector((state) => state.customFields);
+  const { customFields, customFieldColumns } = useCustomFieldColumns<Meter>(
+    CustomFieldEntityType.METER
+  );
   const [openDrawerFromUrl, setOpenDrawerFromUrl] = useState<boolean>(false);
   const [criteria, setCriteria] = useState<SearchCriteria>({
     filterFields: [],
@@ -199,12 +201,6 @@ function Meters() {
     if (hasViewPermission(PermissionEntity.METERS))
       dispatch(getMeters(criteria));
   }, [criteria]);
-
-  useEffect(() => {
-    if (openAddModal && !customFields.length) {
-      dispatch(getCustomFields());
-    }
-  }, [openAddModal]);
 
   const onNewReading = () => {
     dispatch(getMeters(criteria));
@@ -705,7 +701,7 @@ function Meters() {
             >
               <Box sx={{ width: '95%' }}>
                 <CustomDatagrid2
-                  columns={columns}
+                  columns={[...columns, ...customFieldColumns]}
                   data={meters.content}
                   loading={loadingGet}
                   pagination={pagination}

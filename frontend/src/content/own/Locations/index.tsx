@@ -89,7 +89,7 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
 import SearchInput from '../components/SearchInput';
-import { getCustomFields } from '../../../slices/customField';
+import useCustomFieldColumns from '../components/CustomDatagrid2/useCustomFieldColumns';
 import { CustomFieldEntityType } from '../../../models/owns/customField';
 
 const PAGE_SIZE = 40;
@@ -112,7 +112,9 @@ function Locations() {
     childrenPages,
     loadingHierarchy
   } = useSelector((state) => state.locations);
-  const { customFields } = useSelector((state) => state.customFields);
+  const { customFields, customFieldColumns } = useCustomFieldColumns<
+    Location | LocationRow
+  >(CustomFieldEntityType.LOCATION);
   const [deployedLocations, setDeployedLocations] = useState<
     { id: number; hierarchy: number[] }[]
   >([
@@ -399,12 +401,6 @@ function Locations() {
       setSearchParams({}, { replace: true });
     }
   }, [searchParams]);
-
-  useEffect(() => {
-    if ((openAddModal || openUpdateModal) && !customFields.length) {
-      dispatch(getCustomFields());
-    }
-  }, [openAddModal, openUpdateModal]);
 
   const formatValues = (values) => {
     const newValues = { ...values };
@@ -1148,7 +1144,10 @@ function Locations() {
             >
               <Box sx={{ width: '95%' }}>
                 <CustomDatagrid2
-                  columns={isHierarchyView ? columns : columns.slice(1)}
+                  columns={[
+                    ...(isHierarchyView ? columns : columns.slice(1)),
+                    ...customFieldColumns
+                  ]}
                   data={filteredTableData}
                   loading={isHierarchyView ? loadingHierarchy : loadingGet}
                   pagination={
