@@ -149,5 +149,6 @@ stack running.
 | 2026-10-17 | 6 | 0 | minutes |
 | 2026-11-15 | 12 | 1 trivial | minutes; fixture refresh missed a changed response type, script fixed |
 | 2026-11-21 | 11 | 2 trivial | under an hour; one upstream test adapted to the fan-out, export widened to match the list |
+| 2026-12-10 | 53 | 4 small + main-ci | about an hour; one fork test re-stubbed for upstream's row lock, export filtered against upstream's new custom-field columns |
 
 The work grows faster than the interval. Sync at least monthly and before any larger change.
