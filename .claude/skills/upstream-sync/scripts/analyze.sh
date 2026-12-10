@@ -48,10 +48,10 @@ if [ -z "$CONFLICTS" ]; then echo "no conflicts (exit $RC)"; else printf '%s\n' 
 section "Changed on both sides (includes clean merges - read these too)"
 comm -12 <(git diff --name-only "$BASE" "$TARGET" | sort) <(git diff --name-only "$BASE" "$UP" | sort)
 
-section "Divergence table rows touched (CLAUDE.md 'Keeping in step with upstream')"
+section "Divergence table rows touched (docs/upstream-divergence.md)"
 # Every file upstream changed whose basename appears in the table is a place where a fix of
 # this fork can be silently overwritten by a clean merge.
-TABLE=$(awk '/^\| Area \| Files \|/{p=1;next} p&&/^\|/{print} p&&!/^\|/{exit}' CLAUDE.md)
+TABLE=$(awk '/^\| Area \| Files \|/{p=1;next} p&&/^\|/{print} p&&!/^\|/{exit}' docs/upstream-divergence.md)
 # Here-strings, not `printf | grep -q`: under pipefail grep's early exit SIGPIPEs printf and
 # turns every hit into a miss. -w keeps `User` from matching inside `UserService`.
 git diff --name-only "$BASE" "$UP" | while read -r f; do
@@ -99,4 +99,4 @@ if [ -n "$TREE" ]; then
 fi
 
 section "Next"
-echo "Read the conflicts AND the 'changed on both sides' list against CLAUDE.md, then follow SKILL.md."
+echo "Read the conflicts AND the 'changed on both sides' list against docs/upstream-divergence.md, then follow SKILL.md."

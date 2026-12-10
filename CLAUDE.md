@@ -138,72 +138,24 @@ running.
 
 ## Deployment
 
-**Images are built in CI and pulled by Coolify. Never build on the deployment server** —
-the frontend build is the memory-hungry step and will freeze a shared host.
+Images are built in CI (`.github/workflows/deploy.yml`) and pulled by Coolify. The full story —
+pipeline, rollback via `IMAGE_TAG=sha-<full commit sha>`, the tests workflow, deploy timings and
+the slow deploys since 2026-09-05, and the Coolify behaviour each rule below was learned from — is
+in [`docs/deployment.md`](docs/deployment.md). Read it before touching `docker-compose.yml`, a
+`Dockerfile`, `docker/` or `.github/workflows/`. Rules that hold regardless:
 
-```
-push to main → .github/workflows/deploy.yml
-             → builds api, frontend, nginx, mcp in parallel (GHA cache per image)
-             → pushes ghcr.io/<owner>/cmms4fm-{api,frontend,nginx,mcp}:latest and :sha-<commit>
-             → curls the Coolify deploy webhook
-```
-
-`docker-compose.yml` resolves `${IMAGE_TAG:-latest}`. To roll back, set `IMAGE_TAG` to a
-`sha-<commit>` value in Coolify and redeploy — note the tag carries the **full** commit sha,
-not the short one. Required repo secrets: `COOLIFY_WEBHOOK_URL`, `COOLIFY_API_TOKEN`.
-
-**The builder image's Node version is coupled to Vite and nothing enforces it.** `vite@8`
-declares `engines.node "^20.19.0 || >=22.12.0"`; the frontend Dockerfile was on `node:21.6.1`,
-which satisfies neither, and the image build failed while every local build stayed green —
-developers here run a much newer Node, and npm only *warns* on an engines mismatch instead of
-refusing to install. So the mismatch is invisible until CI, and it looks like the application
-broke rather than the toolchain. When bumping Vite, read `engines` and check the `FROM` line.
-
-`.github/workflows/tests.yml` runs the Maven suite and the `mcp/` suite as separate jobs, so a
-test failure does not block an image build and a build failure stays distinguishable from a
-test failure. It also runs on `pull_request`, which is the reason to route anything risky — an
-upstream sync above all — through a branch and a PR: CI on JDK 17 is the authority for the
-backend, and it has already caught a bad merge resolution that a local build called green.
-
-**A deploy takes about 50 seconds** since the move to Vite; it used to be around five minutes.
-If one suddenly takes minutes again, that is a signal worth following rather than waiting out.
-
-**That number stopped holding on 2026-09-05, the day the `mcp` image joined the stack.** One
-deploy took **23m37s** and succeeded; a second one, triggered through Coolify's API a minute
-later, sat "In progress" for over forty minutes and blocked the queue behind it until it
-cleared on its own. The whole domain answers `no available server` for the duration, which
-reads like an outage and is a redeploy. A fourth image being pulled for the first time explains
-seconds, not twenty minutes, so the cause is more likely something being *waited on* — see the
-two red healthchecks under Open items. Not diagnosed; recorded so the next slow deploy is not
-mistaken for a first occurrence.
-
-### Coolify behaviour worth knowing
-
-Each of these cost a failed deployment. They are not documented upstream.
-
-- **Relative bind mounts do not use the git checkout.** Coolify rewrites `./foo` to
-  `/data/coolify/applications/<uuid>/foo` and Docker creates a *directory* when the source
-  file is missing — which then cannot mount onto a file. This is why the nginx config is
-  baked into an image instead of mounted. Do not reintroduce file bind mounts.
-  Directory mounts (`./logo`, `./config`) are fine.
-- **`container_name` is ignored.** Containers are named `<service>-<resource-uuid>-<id>`.
-  Scripts must resolve names via `docker ps`, never hardcode.
-- **Empty environment values are not passed through as compose defaults.** Upstream relies
-  on `${VAR:- }` producing a single space to keep optional keys truthy for
-  `runtime-env-cra`; that space does not survive Coolify. `frontend/docker-entrypoint.sh`
-  fills blanks before generating `runtime-env.js`. Do not remove it.
-  Despite the name, `runtime-env-cra` survived the move off Create React App untouched: it
-  only reads the key list from `.env` and writes `window.__RUNTIME_CONFIG__` into a JS file
-  in the served directory, which has nothing to do with the bundler. `index.html` loads it
-  with `defer` *before* the app's module script, and both being deferred means they run in
-  document order — so the config is in place before the app reads it. Keep that order.
-- **No host port publishing.** Coolify's proxy routes to the container; a `ports:` entry
-  bypasses TLS and collides with other stacks on the host.
-- **Domains are per service.** Set the domain on `nginx` only. Setting it on `frontend`
-  as well creates two Traefik routers competing for the same host rule, and bypasses the
-  `/api/` and `/storage/` routes entirely. `PUBLIC_SERVER_URL` must match the domain
-  exactly — `https://`, no trailing slash. A mismatch shows up as a loading UI with a
-  failing login, which reads like a backend fault but is configuration.
+- **Never build on the deployment server** — the frontend build freezes a shared host.
+- **No file bind mounts**: Coolify rewrites relative paths and Docker creates a *directory* for a
+  missing source file. Directory mounts are fine. This is why the nginx config is baked in.
+- **No `ports:` entries**, and **never hardcode container names** (`container_name` is ignored;
+  resolve via `docker ps`).
+- **Keep `frontend/docker-entrypoint.sh`**: Coolify drops empty env values and it fills them.
+- **Set the domain on `nginx` only**; `PUBLIC_SERVER_URL` must match it exactly (`https://`, no
+  trailing slash).
+- **When bumping Vite, read its `engines` and check the frontend `Dockerfile`'s `FROM`** — npm only
+  warns on a mismatch, so it fails in CI and nowhere else.
+- **Route anything risky — an upstream sync above all — through a branch and PR**: CI on JDK 17 is
+  the authority for the backend.
 
 ## Conventions
 
@@ -241,40 +193,10 @@ attempted, the `PATCH` semantics of every endpoint change with it.
 
 ### Adding a list filter
 
-List pages post a `SearchCriteria` to `/<entity>/search`; `SpecificationBuilder` joins every
-`FilterField` with **AND**. Two things follow, and both have already produced filters that
-silently return nothing:
-
-- **Enums are stored as ordinals.** `2026_01_10_1768015926_enums_type.xml` converted those
-  columns to `SMALLINT`, and `WrapperSpecification.getRealValue` converts an incoming string
-  to an enum only for `PRIORITY`, `STATUS` and `JS_DATE`, and only in the `in` branch. A
-  filter carrying `"IMAGE"` therefore compares a string against a number. A new enum filter
-  needs an `EnumName` entry plus a `case` — i.e. an API change. Ordinal storage also means a
-  new enum constant may only be appended, never inserted.
-- **Controllers append their own filter fields.** `FileController.search` adds
-  `hidden eq false`, and `createdBy eq <own id>` for users without the view-other
-  permission. A client-side filter on the same field is ANDed with that one, so it can only
-  ever narrow to nothing. Check the controller before offering a field in the UI.
-
-Two more traps in the same area:
-
-- **`query.distinct(true)` is not a safe fix for the duplicate rows** an `inm` (many-to-many)
-  filter produces. Work orders sort by `asset.name`, `location.name`, `category.name` and
-  `primaryUser.firstName`; Postgres rejects `SELECT DISTINCT` with an `ORDER BY` expression
-  that is not in the select list, so the page 500s as soon as both are active. Use an
-  IN-subquery on the root id instead of a join if this ever needs fixing.
-- **`File`'s to-many sides are not all wired to the table that holds the data.**
-  `File.assets` mirrors `Asset.files` onto `t_asset_file_associations` and works.
-  `File.workOrders` originally mapped `T_WorkOrder_File_Associations`, but attachments live
-  in `work_order_files` — the default name Hibernate derives because `WorkOrderBase.files`
-  declares no `@JoinTable`. Both tables exist, so `ddl-auto: validate` passes and the wrong
-  one simply stays empty. `File.parts`, `File.locations` and `File.Requests` have not been
-  checked; `request_files` next to `t_request_file_associations` suggests the same split.
-
-Search inputs are debounced with `useMemo(..., [])`, which freezes the closure. Read
-`criteria` through a ref (`WorkOrders/index.tsx`, `Files/index.tsx`) — the `Parts.tsx`
-version closes over `criteria` directly and only survives because that page has no other
-filters.
+Before adding or changing a list filter (`SearchCriteria`, `SpecificationBuilder`, a
+`/<entity>/search` endpoint, a filter UI or a debounced search input) use the `list-filters`
+skill. Enums are stored as ordinals and controllers AND in their own filter fields; both have
+already produced filters that silently return nothing.
 
 ## Security posture
 
@@ -393,62 +315,11 @@ upstream FREE behaviour again. When syncing upstream, re-check `LicenseService`,
 
 ## Open items
 
-- Make the nginx signup block toggleable via an environment variable (`envsubst` templates
-  are supported by the nginx image) instead of editing the config.
-- **The api healthcheck has never once been green.** It probes
-  `/actuator/health/readiness`, but `WebSecurityConfig` does not permit that path, so
-  Spring Security answers 403 and the probe fails from the first second of every container's
-  life (`FailingStreak` in the thousands). Nothing depends on the check, so it gates nothing —
-  which is exactly why it went unnoticed. The fix is one line in the permit list:
-  `.requestMatchers("/actuator/health/readiness", "/actuator/health/liveness").permitAll()`.
-  Worth doing: a signal that is permanently red trains everyone to ignore it, and on this
-  codebase misleading health and error signals have already cost hours (see "Wrong
-  credentials" above). It also already costs something: the `mcp` service cannot wait on
-  `service_healthy` for the api and settles for `service_started`, retrying the OpenAPI
-  document itself instead. And it is now a suspect in the slow deploys above — if Coolify
-  waits for containers to report healthy, a check that is red by construction is the first
-  place to look.
-- **A service must not treat a slow neighbour as fatal — the `mcp` container proved it.** It
-  loaded the OpenAPI document *before* listening, gave up after 150s and exited; Coolify
-  restarted it into the same race and the stack reached `Restart limit reached`. The race was
-  unwinnable: `mcp` waits on the api with `service_started`, satisfied when the api *container*
-  starts, while the api needs upwards of 150s to be usable — both clocks start together on a
-  cold machine. Every deploy against an already-running api worked, so it survived every test
-  until the server was restarted. Fixed: it listens first, fetches in the background, retries
-  forever with a capped backoff, and separates `/livez` (process up, what the container
-  healthcheck probes) from `/healthz` (tools actually servable, 503 with the reason otherwise).
-  The general form is worth keeping: **on this stack the api is the slow one, so anything that
-  depends on it needs a waiting state rather than a deadline.**
-  [`docs/mcp-server-konzept.md`](docs/mcp-server-konzept.md) §12.6.
-- **`restock` silently does nothing for a part flagged `nonStock`, and answers success.**
-  `PartService.restockPart` returns early on `part.isNonStock()`, after which
-  `POST /parts/{id}/restock` still responds `{"success": true, "message": "Restocked
-  successfully"}`. Upstream behaviour, found when a stock booking through the MCP server
-  appeared to work and changed nothing. Two more things in the same corner are worth knowing
-  before touching parts: `PartQuantity` is a *line item* on a work order or purchase order and
-  never touches stock, while stock lives in `Part.quantity`; and `PATCH /parts/{id}` **sets**
-  that level absolutely with no `PartTransaction`, whereas `restock` **adds** and records the
-  movement.
-- **The MCP tool scope cannot be set per client — open, and deliberately so.** `MCP_PROFILE`
-  is one variable on one service, so every client sees the same tools; the design text promises
-  a profile per use case and cannot deliver it from a single deployment. It costs nothing here,
-  where the point is to find out which functions matter and `full` is the right setting, but it
-  is the first thing a customer would ask for.
-  [`docs/mcp-server-konzept.md`](docs/mcp-server-konzept.md) §13 records the three options with
-  their costs, what can be promised today without new code, and what a customer would want
-  beyond it. Read it before promising anything about access control, and note the distinction it
-  turns on: a profile governs what a model *sees*, the key's user governs what may *happen*.
-- **One API key serves every MCP client.** The rule the design sets is one minimally permitted
-  CMMS *user* per lasting client, because the profile only governs what a model can see while
-  the key's user governs what it may do. Read-only use makes this cheap to defer; **switching
-  any client to a writing profile without fixing it first is the mistake to avoid.**
-- **`POST /work-orders/search` returns the whole company** for a user who has no work-order
-  view permission at all. `WorkOrderService.getSearchCriteria` only ever narrows: it adds the
-  company filter, then adds the own-records filter *inside* an `if (viewPermissions contains
-  WORK_ORDERS)`, so lacking that permission means no narrowing rather than no access.
-  Upstream behaviour, found while building the filtered export. `AssetService.getSearchCriteria`
-  gets this right (it throws), which is the shape the fix should take. Reporting-specific
-  detail in [`docs/reporting.md`](docs/reporting.md#5-stage-1--filtered-export).
+Known defects and deferred work are in [`docs/open-items.md`](docs/open-items.md) — read it
+before working on healthchecks or deploy speed, the `mcp` service's startup, parts and stock
+(`restock`), MCP access control, or work-order search permissions. One entry is a prohibition:
+**one API key serves every MCP client, so never switch any client to a writing profile before
+that is fixed.**
 
 ## Upstream
 
@@ -461,97 +332,15 @@ path 404s. The remote is configured as `upstream`, so `git fetch upstream` works
 
 ### Keeping in step with upstream
 
-**Upstream is alive and fast: roughly eleven commits a day.** In the three weeks between the
-fork (2026-08-02) and the first sync (2026-08-26) it produced 264 of them. This is drift, not
-a backlog that sits still, so the interval is the whole game — the work per sync grows faster
-than the time between them, because changes start landing on top of each other.
+Sync monthly, or before starting anything larger, with the `upstream-sync` skill. The rationale,
+the calibration from earlier syncs and the **divergence table** — every file where this fork
+differs from upstream and how a merge must treat it — are in
+[`docs/upstream-divergence.md`](docs/upstream-divergence.md). **Before editing an upstream file
+under `api/` or `frontend/`, check whether it has a row there**: several fork fixes look like
+trivial take-theirs merges and silently come back as bugs. Rules that always hold:
 
-**Sync monthly, or before starting anything larger.** The whole routine — analysis, standing conflict
-resolutions, local checks, deploy watch, aftercare — is the `upstream-sync` skill in
-`.claude/skills/upstream-sync/`; its scripts are runnable by hand too. In short, cheapest first:
-
-1. **Try GitHub's "Sync fork" button** on the repository page. It only handles the trivial
-   case and refuses when there are conflicts — but when it works there is nothing else to do.
-   The more often you sync, the more often it is enough.
-2. **Otherwise do it locally**, on a branch, with a pull request:
-   ```bash
-   git fetch upstream
-   git checkout -b chore/upstream-sync main
-   git merge upstream/main        # resolve, then push and open a PR against main
-   ```
-   The branch-and-PR detour is not ceremony: CI on JDK 17 is what catches a bad resolution,
-   and it caught one on the first sync.
-3. **Merge the PR with "Create a merge commit".** Never squash and never rebase a sync — that
-   discards the merge base, and the next `git merge upstream/main` will present all of
-   upstream's commits again, conflicts and all, against code you already have.
-
-**What the first sync actually cost, as a calibration point:** 264 commits, of which 394 files
-merged cleanly and 25 needed a decision. One real mistake got through to CI (see
-`AssetServiceTest` in the table below). Roughly a working afternoon, most of it diagnosis
-rather than merging.
-
-**The recurring shape is "both, not either".** Upstream adds something next to a place this
-fork already changed, and the answer is usually to keep both rather than pick a winner — their
-refresh-token return value *and* our 503 handling, their sanitisation *and* our category
-binding. Reflexively taking one side is how a fix gets silently dropped.
-
-**Where upstream had already solved our problem, take theirs.** It happened three times on the
-first sync, and each time adopting their version shrank the divergence permanently. The one
-exception worth stating: the frontend `CMD`. Upstream inlines `runtime-env-cra && nginx`, which
-is exactly what crash-loops behind Coolify — `docker-entrypoint.sh` has to stay.
-
-**Upstream modernises the backend and not the frontend.** That asymmetry decides what is worth
-doing here. Backend dependency currency arrives for free by syncing: the first sync brought
-Liquibase 5, Thymeleaf 6, JWT 0.13 and google-cloud-storage 2.64, and dropped `firebase`,
-`axios` and `jsonwebtoken` from the frontend, which cleared one critical and six high findings
-without a single risky upgrade. Their frontend, meanwhile, has not moved: still React 17.0.2,
-MUI 5.8.2, TypeScript 4.7.3 and `react-scripts`.
-
-**So think twice before moving further ahead of them there.** This fork is already off CRA and
-on TypeScript 5.9, and that divergence is small and paid for. React 18/19 or a MUI major would
-be neither: upstream is active in `frontend/`, and every future sync would land on code written
-against React 17 and MUI 5. For an instance whose purpose is finding out which features matter,
-having upstream's features is worth more than having React 19.
-
-**Keeping own changes cheap.** A file only this fork has can never conflict. Where a change can
-live in a new file rather than inside an upstream one, that is worth a little awkwardness — it
-is the difference between paying for it once and paying at every sync.
-
-When syncing upstream changes, re-check the files we have diverged in. This list is what a
-merge has to walk, so keep it accurate — a wrong entry wastes time, a missing one gets a
-fix silently overwritten:
-
-| Area | Files |
-|---|---|
-| Signup hardening | `UserService.signup`: joining an organization always needs an invitation (406), not only when invitation mails are on. Upstream's super-admin check behind it (403, since 2026-09) is therefore unreachable here and kept only to shrink the diff. **Also `UserServiceTest`**: upstream's `superAdminRole_withoutInvitationEmailOrInvitation_throwsForbidden` is adapted to expect the 406 - when upstream edits that test, re-apply |
-| Default super admin password | `ApplicationInitializer.getSuperAdminSignupRequest` |
-| Premium unlock | `LicenseService`, `ApplicationInitializer`, `application.yml` |
-| Category-bound custom fields | `CustomField`, `CustomFieldService`, `CustomFieldValueService`, `CustomFieldRepository`, `AssetService.setAssetCustomFields`. **Also `AssetServiceTest`**: `AssetService` calls the *seven*-argument `setCustomFields` because it passes the category id, while upstream's tests stub the six-argument overload. Mockito's strict stubs then reject the call and the surrounding verifies fail with it. When upstream touches that test, re-add the seventh `any()` — the test is right about their code and wrong about ours |
-| Vendor/customer custom fields | `Settings/Features/Contractors/CustomFields.tsx` and `Settings/Features/Vendors/CustomFields.tsx` pass the `CustomFieldEntityType` **the other way round from upstream**, which has the two swapped: fields created under the customers tile were stored as `VENDOR` and appeared on vendors. The forms (`VendorsAndCustomers/Customers.tsx`, `Vendors.tsx`) are the authority on which type belongs where. A sync that touches these one-line files will look like a trivial take-theirs and reintroduce the bug |
-| Category description in `CategoryMiniDTO` | `CategoryMiniDTO` carries `description`, and the asset detail view plus the category select render it. Upstream's mini DTO is id and name only; a sync taking theirs makes the field vanish from every category dropdown without breaking anything visibly |
-| Error handling in auth | `UserService.signin` and `LdapService.signinLdap` each keep a `catch (InternalAuthenticationServiceException)` returning 503 **in front of** the `AuthenticationException` catch. Upstream returns a refresh-token pair from the same method, so a sync usually conflicts here — the answer is both, their return plus our catch. **The catch depends on `CustomUserDetailsService.loadUserByUsername` throwing `UsernameNotFoundException` for an unknown email**: any other exception gets wrapped as internal and answers 503, which told an attacker which addresses have an account (fixed 2026-09-29; upstream still uses `whoami(...).get()` there, so a sync that takes theirs brings it back) |
-| Work order → purchase order | `PurchaseOrder`, `PurchaseOrderService`, `PurchaseOrderController`, `PurchaseOrderRepository` |
-| Light sidebar | `layouts/ExtendedSidebarLayout/Sidebar/**`, `theme/schemes/*.ts` |
-| Sidebar order and labels | `Sidebar/SidebarMenu/items.ts` (order, no two-child dropdowns, `activePath`), `SidebarMenu/index.tsx`, `i18n/translations/de.ts` |
-| Build stamp | Sidebar shows "Stand <commit date> · <sha>" (`Sidebar/BuildInfo.tsx`, new; `Sidebar/index.tsx` renders it under the footer and adds its height to `padding-bottom`). CI passes `GIT_SHA`, `GIT_COMMIT_TIME`, `GIT_REPO` as build args (`deploy.yml`); the frontend image writes them to a static `build-info.json`, the api image bakes them into `ENV` for `BuildInfoController` (new, `@Hidden`, so not an MCP tool). Baked in, so no `docker-compose.yml` entry. If frontend and api report different shas the stamp turns into a warning: a deploy that only half went through. A stamp reading "Lokaler Build" means the image was built outside CI |
-| Branding | `components/LogoSign` (caption under the mark), `public/favicon*`, `public/static/images/logo/**`, `frontend/scripts/build-logo-assets.ps1`, `docs/logo_v3.png`, `docs/fav_fm_v2..png` |
-| Reporting: column registry | `CsvFileGenerator` (work-order and asset writers now delegate), `utils/csv/**`, `CsvFileGeneratorTest` (constructs the generator instead of `@InjectMocks`) |
-| Reporting: filtered export | `ExportController`, `AsyncExportService`, `WorkOrderService.findForExport`, `AssetService.findForExport`. `WorkOrderService.findForExport` calls `locationFilterService.expandLocationFilters` like upstream's list methods do (2026-11-21); without it the export holds fewer rows than the list it came from |
-| Reporting: shared asset scoping | `AssetService.getSearchCriteria` (extracted out of `AssetController.search`) |
-| Reporting: export headers | `messages.properties`, `messages_de_DE.properties` (appended keys) |
-| Saved views | `SavedView*` (new files), `frontend` work-order and asset list pages, `hooks/useTableState.ts`, `hooks/useExport.ts` |
-| Request triage | Almost all new files (`service/triage/**`, `event/**`, `RequestQualification*`, `AssetTriageRepository`, `frontend` `QualificationCard.tsx` + `slices/requestQualification.ts`), so a sync should not touch them. The exceptions are the ones to watch: **`RequestController`** carries one added line at the end of `onRequestCreation` — the published `RequestCreatedEvent` — and upstream edits that method; and `RequestDetails.tsx` renders `<QualificationCard>` above the approve buttons. `AssetRepository` is deliberately *not* involved: the triage query lives in its own repository interface so it cannot conflict |
-| Rule automation (new engine) | `api/.../automation/**` and the `frontend` `Settings/Features/Automation/**`, `slices/automation.ts`, `models/owns/automation.ts` are all new, so a sync cannot touch them. Two edited files matter. **`AssetService`**: our earlier `EntityChangedEvent` publish in `dispatchAssetStatusChangeWebhook` is **gone again** — field changes now come from Hibernate, and publishing there too would run every rule twice; if a sync reintroduces it, delete it rather than merging it. `application.yml` carries the `automation.*` keys. On the frontend `router/app.tsx`, `Settings/Features/index.tsx`, `store/rootReducer.ts` plus the appended `en.ts`/`de.ts` keys each hold one added line or block. The one thing to re-check after a Hibernate or Spring upgrade is `automation/capture/ChangeListenerRegistrar`, which unwraps `SessionFactoryImpl` and calls `requireService(EventListenerRegistry)` — an API that has moved between Hibernate majors before. It runs in `@PostConstruct`, so a break fails the whole context and every integration test with it, which is the right way round |
-| Domain events and fan-out (Case E2) | `api/.../event/fanout/**` and `automation/event/SemanticEventPublisher` are new, so a sync cannot touch them. Five upstream files were **emptied out**, and that is where a merge will land: `RequestService.approve` and `cancel`, `WorkOrderService.changeStatus` and the meter alarm each lost their webhook/notification/mail block and gained a publish; `PurchaseOrderController.respond` gained `@Transactional` plus a publish; The meter alarm moved: upstream shifted it from `ReadingController` into `ReadingService.processMeterTriggers` (2026-09-08), running inline before the save; this fork drops that method and `ReadingService.create`/`patch` publish `ReadingRecorded` after the save instead. Upstream's controller is taken as-is, so the next sync that edits `processMeterTriggers` lands as a conflict here, not silently. If upstream extends one of those blocks, the change belongs in the matching `event/fanout/` handler, **not** back into the service — merging it back reintroduces the pre-commit race the move removed, and the notification will then be sent twice. `AutomationMetaService.LIVE_SEMANTIC_TRIGGERS` names the five live pairs and has to stay in step with the publish points |
-| File search and filters | `content/own/Files/index.tsx`, `content/own/Files/Filters/**` |
-| File→asset/work-order links | `File` (`workOrders` join table), `FileShowDTO`, `FileMapper` |
-| Build tooling (frontend) | **Upstream is still Create React App; this fork is not.** `frontend/vite.config.ts` (new), `frontend/index.html` (moved out of `public/`), `frontend/package.json` scripts, `src/config.ts` + `src/serviceWorker.ts` (`import.meta.env` instead of `process.env`), `src/vite-env.d.ts`. Deleted here: `config-overrides.js`, `src/react-app-env.d.ts`. An upstream change touching the build, `public/index.html` or `REACT_APP_*` needs translating, not merging |
-| Container plumbing | frontend `Dockerfile` + `docker-entrypoint.sh`, `docker/nginx/**`, `docker-compose.yml` |
-| MCP server | `mcp/**` is entirely new, so a sync cannot touch it. What it *reads* can change under it, and that is what to re-check: `springdoc` settings in `application.yml` (the document's group URL — `SPEC_GROUP` defaults to `atlas-cmms`), `ApiKeyAuthFilter` (the auth path it relies on), and the endpoints its curated tools name. A renamed or removed endpoint from the curated table fails `mcp/test/catalog.test.ts` rather than failing silently at runtime — refresh `mcp/test/fixtures/api-docs.json` from the running instance after a sync and run `npm test` in `mcp/` |
-| Part references in multi-parts | `MultiPartsService.create`/`patch` resolve the requested part ids through `PartService.resolveRequestedParts` before the mapper and `setParts` them in. Upstream's version (2026-09-08) takes a `User` and does the permission checks in the service; the fork keeps that signature and derives the company from `user.getCompany()` rather than adding a parameter. A sync that takes upstream's method body drops the resolution, and multi-parts with parts fail again on detached entities |
-| Old workflow engine | `WorkflowService.patchContents` (edit a rule in place instead of delete-and-recreate, keeping its id and `enabled`) and the `TITLE_CONTAINS` condition in `WorkflowCondition`, plus the rule editor in `Settings/Features/Workflows/index.tsx`. Upstream is active here: on 2026-11-21 it added the `APPROVE` action, a `@Lazy` `RequestService` setter and descendant-location matching in the same two files, all of which merged cleanly next to ours |
-| Request approval test | `RequestServiceTest.approveFromWorkflow_doesNotReTriggerWorkflows` (upstream, 2026-11-21) stubs notification and mail calls that live in `RequestFanout` here, so strict Mockito rejects them. The fork version drops those stubs and verifies the `APPROVED` publish instead - when upstream edits that test, re-apply |
-
-`ApiKeyAuthFilter` is **not** in that list. It reads the license and plan gates that
-`SELF_HOSTED_UNLOCK_PREMIUM` opens, so it is worth reading to understand the unlock — but
-it is untouched upstream code and needs no merge attention.
+- Sync on a branch with a PR, and merge it with **"Create a merge commit" — never squash or
+  rebase a sync**.
+- "Both, not either": when upstream changes something next to a fork change, usually keep both.
+- Keep `frontend/docker-entrypoint.sh`; upstream's inlined `CMD` crash-loops behind Coolify.
+- Add a divergence-table row for every new departure from upstream, in the same change.

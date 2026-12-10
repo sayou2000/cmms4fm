@@ -9,8 +9,8 @@ The fork takes from `Grashjs/cmms` and gives nothing back (decided 2026-08-26 �
 a PR upstream). A merge only flows one way, so syncing never influences the main project.
 
 Every rule below was paid for in an earlier sync. The history is in `docs/sync-upstream-*.md`;
-the list of places where this fork differs is the divergence table in `CLAUDE.md`
-("Keeping in step with upstream"). That table is the authority — read it every time.
+the list of places where this fork differs is the divergence table in
+`docs/upstream-divergence.md`. That table is the authority — read it every time.
 
 Talk to Lars in German, short and without jargon. Name security findings explicitly.
 
